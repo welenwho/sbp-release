@@ -2,15 +2,17 @@
 
 此仓库只分发 SBP 的安装入口、编译后的安装包和版本说明。源代码在独立的私有仓库维护。
 
-在 Linux 服务器的交互式 Bash 终端执行：
+在 Linux 服务器的终端执行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/welenwho/sbp-release/main/install.sh)
+sh -c 'set -e; f=$(mktemp); trap "rm -f -- \"\$f\"" 0; curl -fLSs --proto "=https" --proto-redir "=https" --connect-timeout 15 --max-time 90 https://raw.githubusercontent.com/welenwho/sbp-release/main/install.sh -o "$f"; if [ "$(tail -n 1 "$f")" != "# SBP bootstrap complete" ] || ! bash -n "$f"; then echo "SBP bootstrap download is incomplete or invalid" >&2; exit 1; fi; bash "$f" "$@"' sbp-install
 ```
 
-引导默认下载并校验最新稳定版。指定旧版时，在命令末尾追加 `--release-version 2.4.3`（替换为目标版本）。
+引导默认下载并校验最新稳定版。指定旧版时，在命令末尾追加 `--release-version 2.4.6`（替换为目标版本）。
 
-- 新机器默认使用 Docker 快速安装。先将域名解析到本机并放行公网 TCP 80/443，再输入面板域名并确认。默认安装到 `/root/docker/sbp`，使用 Caddy、域名根路径和随机生成的管理员密码。
+- 新机器默认使用 Docker 快速安装。输入面板域名后，安装器会核对反代和 TCP 80/443，显示本机解析到的 A/AAAA。请核对解析并从外网确认端口可达。默认安装到 `/root/docker/sbp`，使用 Caddy、域名根路径和随机生成的管理员密码。
+- Docker 首装中断后，排除故障并重跑同一命令即可继续。安装器沿用原版本、域名、凭据和已创建的数据卷。遇到归属不明的旧目录、容器或卷时，请先核实原部署及备份。
+- 看到「面板 HTTPS 待就绪」时，用 `sbpctl doctor`、反代日志和异网访问检查证书、DNS 与网络。
 - 菜单中的 Docker 高级安装支持自定义路径、Nginx 等选项。Native 继续使用宿主机 systemd 和 Nginx。
 - 首次登录时按页面提示更换初始密码，之后可在「系统 → 核心与域名 → 域名与证书」设置独立的代理节点域名。
 - 已有 SBP 自动识别部署模式和安装目录，显示版本并确认升级。
@@ -18,7 +20,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/welenwho/sbp-release/main/in
 - 安装不检测、不导入、不卸载 vasma；该流程由管理员在面板中手动发起。
 - QNAP 本入口仅下载、校验并保留安装包，需使用包内专用 Container Station Compose 模板，不能使用通用 Docker 安装器覆盖。
 
-支持 Linux amd64 / arm64。需要 Bash、curl；缺少 unzip 或校验工具时会提示安装。脚本从官方 GitHub 分发地址下载，不要求 GitHub Token。GitHub 不可达时可手动下载 ZIP 后运行包内 `install.sh`。
+支持 Linux amd64 / arm64。引导需要 Bash、curl、mktemp 和 tail；缺少 unzip 或校验工具时会提示安装。Docker 自动安装需要 systemd 和提供 Docker Engine、Compose v2 的 apt 或 dnf 软件源，也可预先安装它们。脚本从官方 GitHub 分发地址下载，不要求 GitHub Token。GitHub 不可达时可手动下载 ZIP 后运行包内 `install.sh`。
 
 工作目录默认 `/var/tmp`，不会直接向小容量 `/tmp` 解压；空间不足时提示选择目录。QNAP 应选择 `/share` 下持久数据卷。
 
