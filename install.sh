@@ -56,12 +56,8 @@ sbp_bootstrap_archive_safe() {
   ! awk '$1 ~ /^l/ {found=1} END {exit !found}' "$listing.details"
 }
 sbp_bootstrap_dependencies() {
-  local answer
   if command -v unzip >/dev/null 2>&1 && { command -v sha256sum >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1; }; then return 0; fi
-  printf '[SBP] 需要安装 unzip、CA 证书和 SHA-256 校验工具。\n'
-  if [[ ${node_mode:-false} == true || ${unattended:-false} == true ]]; then answer=y
-  else read -r -p '安装这些依赖？[Y/n]: ' answer || return 1; fi
-  case "$answer" in ''|y|Y) ;; *) return 1 ;; esac
+  printf '[SBP] 正在安装解包和校验依赖：unzip、CA 证书、SHA-256 校验工具。\n'
   local -a privilege=(env)
   if ((EUID != 0)); then command -v sudo >/dev/null || return 1; privilege=(sudo); fi
   if command -v apt-get >/dev/null; then
@@ -79,7 +75,7 @@ sbp_bootstrap_main() (
   sbp_node_stage preflight
   trap 'rc=$?; if ((rc!=0)); then sbp_node_stage "${sbp_node_phase:-preflight}" true; fi' ERR
   local repo=welenwho/sbp-release work= base=/var/tmp version= archive free required unpacked qnap=false
-  local node_mode=false node_token= entry=install.sh unattended=false
+  local node_mode=false node_token= entry=install.sh unattended=false show_help=false
   local -a arguments=()
   if [[ ${1:-} == --node ]]; then
     [[ $# -ge 3 && $2 == --release-version ]] || { sbp_bootstrap_error '节点引导缺少固定版本。'; exit 1; }
@@ -117,6 +113,7 @@ sbp_bootstrap_main() (
           shift 2
           ;;
         --non-interactive) unattended=true; arguments+=("$1"); shift ;;
+        --help|-h) show_help=true; arguments+=("$1"); shift ;;
         *) arguments+=("$1"); shift ;;
       esac
     done
@@ -128,7 +125,7 @@ sbp_bootstrap_main() (
   [[ ! -f /etc/config/qpkg.conf ]] || qnap=true
   if $node_mode && $qnap; then sbp_bootstrap_error '此引导用于标准 Linux Docker 节点，不能覆盖 QNAP Container Station。'; exit 1; fi
   if $unattended && $qnap; then sbp_bootstrap_error 'QNAP 下载需要在交互终端选择 /share 数据卷。'; exit 1; fi
-  if ! $node_mode && ! $unattended; then sbp_bootstrap_terminal || exit 1; fi
+  if ! $node_mode && ! $unattended && ! $show_help; then sbp_bootstrap_terminal || exit 1; fi
   # Never unpack into a small RAM-backed /tmp, notably QTS's 64 MB tmpfs.
   if $qnap || ! sbp_bootstrap_workdir_ok "$base"; then
     if $unattended || $node_mode; then
@@ -147,10 +144,10 @@ sbp_bootstrap_main() (
   sbp_bootstrap_dependencies || { sbp_bootstrap_error '未安装解包依赖。请检查软件源或手动安装 unzip 和 SHA-256 校验工具，再重新执行。'; exit 1; }
   if [[ -z "$version" && "$node_mode" == false && "$qnap" == false ]]; then
     local pending
-    for pending in /var/lib/sbp/fresh-install-v*; do
+    for pending in /var/lib/sbp/fresh-install-v* /var/lib/sbp-native-install/pending-v*; do
       [[ -f "$pending" && ! -L "$pending" ]] || continue
       [[ -z "$version" ]] || { sbp_bootstrap_error '发现多份首装记录，请先人工检查 /var/lib/sbp。'; exit 1; }
-      version=${pending##*fresh-install-v}
+      version=${pending##*-v}
       sbp_bootstrap_version "$version" || { sbp_bootstrap_error '首装记录版本无效，请先人工检查 /var/lib/sbp。'; exit 1; }
       printf '\n[SBP] 继续未完成的首装，使用版本 %s\n' "$version"
     done
