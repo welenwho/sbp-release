@@ -8,9 +8,11 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/welenwho/sbp-release/main/install.sh)
 ```
 
-选择最新稳定版或输入版本号。脚本下载并校验发布包后进入安装菜单：
+引导默认下载并校验最新稳定版。指定旧版时，在命令末尾追加 `--release-version 2.4.3`（替换为目标版本）。
 
-- 新机器选择 Docker 或 Native，设置安装目录及面板地址（支持路径）。Docker 模式可选择 Caddy 或 Nginx。
+- 新机器默认使用 Docker 快速安装。先将域名解析到本机并放行公网 TCP 80/443，再输入面板域名并确认。默认安装到 `/root/docker/sbp`，使用 Caddy、域名根路径和随机生成的管理员密码。
+- 菜单中的 Docker 高级安装支持自定义路径、Nginx 等选项。Native 继续使用宿主机 systemd 和 Nginx。
+- 首次登录时按页面提示更换初始密码，之后可在「系统 → 核心与域名 → 域名与证书」设置独立的代理节点域名。
 - 已有 SBP 自动识别部署模式和安装目录，显示版本并确认升级。
 - 安装器保留现有订阅、凭据、数据库和代理核心；升级期间核心继续服务，脚本错误触发回滚。
 - 安装不检测、不导入、不卸载 vasma；该流程由管理员在面板中手动发起。
