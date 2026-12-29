@@ -5,8 +5,11 @@ set -Eeuo pipefail
 sbp_bootstrap_error() { printf '\n[SBP] %s\n' "$*" >&2; return 1; }
 sbp_bootstrap_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 sbp_bootstrap_fetch() {
-  curl --fail --location --show-error --silent --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 300 --retry 2 --max-filesize 134217728 "$1" -o "$2"
+  local -a display=(--silent)
+  if [[ ${3:-} == progress && -t 2 ]]; then display=(--progress-bar); fi
+  curl --fail --location --show-error "${display[@]}" --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 300 --speed-limit 1024 --speed-time 30 \
+    --retry 2 --retry-max-time 300 --max-filesize 134217728 "$1" -o "$2"
 }
 sbp_bootstrap_hash() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
@@ -22,10 +25,17 @@ sbp_bootstrap_verify() {
   [[ "$actual" == "$(printf '%s' "$expected" | tr 'A-F' 'a-f')" ]]
 }
 sbp_bootstrap_free_kb() { df -Pk "$1" | awk 'END {print $4}'; }
+sbp_bootstrap_workdir_ok() {
+  local free
+  [[ "$1" == /* && -d "$1" && -w "$1" ]] || return 1
+  free=$(sbp_bootstrap_free_kb "$1") || return 1
+  [[ "$free" =~ ^[0-9]+$ ]] && ((free >= 262144))
+}
 sbp_bootstrap_terminal() {
   [[ -t 0 ]] && return 0
-  [[ -r /dev/tty ]] || { sbp_bootstrap_error '请在交互终端执行一键安装命令。'; return 1; }
-  exec </dev/tty
+  if ! { exec </dev/tty; } 2>/dev/null; then
+    sbp_bootstrap_error '无法读取交互终端。请在终端执行安装命令，或传入 --non-interactive 和所需参数。'
+  fi
 }
 sbp_bootstrap_archive_safe() {
   local archive=$1 root=$2 listing=$3 path segment entries=0
@@ -49,14 +59,15 @@ sbp_bootstrap_dependencies() {
   local answer
   if command -v unzip >/dev/null 2>&1 && { command -v sha256sum >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1; }; then return 0; fi
   printf '[SBP] 需要安装 unzip、CA 证书和 SHA-256 校验工具。\n'
-  if [[ ${node_mode:-false} == true ]]; then answer=y
+  if [[ ${node_mode:-false} == true || ${unattended:-false} == true ]]; then answer=y
   else read -r -p '安装这些依赖？[Y/n]: ' answer || return 1; fi
   case "$answer" in ''|y|Y) ;; *) return 1 ;; esac
   local -a privilege=(env)
   if ((EUID != 0)); then command -v sudo >/dev/null || return 1; privilege=(sudo); fi
   if command -v apt-get >/dev/null; then
-    "${privilege[@]}" apt-get update || return 1
-    "${privilege[@]}" apt-get install -y unzip ca-certificates openssl
+    local -a apt=(apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60)
+    "${privilege[@]}" "${apt[@]}" update || return 1
+    "${privilege[@]}" env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y unzip ca-certificates openssl
   elif command -v dnf >/dev/null; then "${privilege[@]}" dnf install -y unzip ca-certificates openssl
   elif command -v yum >/dev/null; then "${privilege[@]}" yum install -y unzip ca-certificates openssl
   elif command -v apk >/dev/null; then "${privilege[@]}" apk add unzip ca-certificates openssl
@@ -67,8 +78,9 @@ sbp_bootstrap_main() (
   declare -F sbp_node_stage >/dev/null || sbp_node_stage() { :; }
   sbp_node_stage preflight
   trap 'rc=$?; if ((rc!=0)); then sbp_node_stage "${sbp_node_phase:-preflight}" true; fi' ERR
-  local repo=welenwho/sbp-release work= base=/var/tmp version choice archive free required unpacked qnap=false
-  local node_mode=false node_token= entry=install.sh
+  local repo=welenwho/sbp-release work= base=/var/tmp version= archive free required unpacked qnap=false
+  local node_mode=false node_token= entry=install.sh unattended=false
+  local -a arguments=()
   if [[ ${1:-} == --node ]]; then
     [[ $# -ge 3 && $2 == --release-version ]] || { sbp_bootstrap_error '节点引导缺少固定版本。'; exit 1; }
     version=$3; shift 3
@@ -95,51 +107,63 @@ sbp_bootstrap_main() (
       fi
     fi
   fi
+  if ! $node_mode; then
+    while (($#)); do
+      case "$1" in
+        --release-version)
+          [[ $# -ge 2 && -z "$version" ]] || { sbp_bootstrap_error '请只指定一次 --release-version 及版本号。'; exit 1; }
+          version=${2#v}
+          sbp_bootstrap_version "$version" || { sbp_bootstrap_error '版本号格式错误，例如 2.4.3。'; exit 1; }
+          shift 2
+          ;;
+        --non-interactive) unattended=true; arguments+=("$1"); shift ;;
+        *) arguments+=("$1"); shift ;;
+      esac
+    done
+    set -- ${arguments[@]+"${arguments[@]}"}
+  fi
   [[ $(uname -s) == Linux ]] || { sbp_bootstrap_error '安装器仅支持 Linux。'; exit 1; }
   case "$(uname -m)" in x86_64|amd64|aarch64|arm64) ;; *) sbp_bootstrap_error '目前只提供 amd64 和 arm64 安装包。'; exit 1 ;; esac
   command -v curl >/dev/null || { sbp_bootstrap_error '请先安装 curl。'; exit 1; }
-  if ! $node_mode; then sbp_bootstrap_terminal || exit 1; fi
   [[ ! -f /etc/config/qpkg.conf ]] || qnap=true
   if $node_mode && $qnap; then sbp_bootstrap_error '此引导用于标准 Linux Docker 节点，不能覆盖 QNAP Container Station。'; exit 1; fi
-  if ! $node_mode; then
-  printf '\nSBP 安装 / 升级\n1) 最新稳定版（默认）\n2) 指定稳定版本\n0) 退出\n'
-  read -r -p '请选择 [1]: ' choice || exit 1
-  case "${choice:-1}" in
-    1) version= ;;
-    2) read -r -p '版本号，例如 1.5.17: ' version || exit 1
-       version=${version#v}; sbp_bootstrap_version "$version" || { sbp_bootstrap_error '版本号格式错误。'; exit 1; } ;;
-    0) exit 0 ;;
-    *) sbp_bootstrap_error '无效选项。'; exit 1 ;;
-  esac
-  fi
+  if $unattended && $qnap; then sbp_bootstrap_error 'QNAP 下载需要在交互终端选择 /share 数据卷。'; exit 1; fi
+  if ! $node_mode && ! $unattended; then sbp_bootstrap_terminal || exit 1; fi
   # Never unpack into a small RAM-backed /tmp, notably QTS's 64 MB tmpfs.
-  while true; do
-    if [[ -d "$base" && -w "$base" ]]; then
-      free=$(sbp_bootstrap_free_kb "$base")
-      if [[ "$free" =~ ^[0-9]+$ ]] && ((free >= 262144)) && ! $qnap; then break; fi
+  if $qnap || ! sbp_bootstrap_workdir_ok "$base"; then
+    if $unattended || $node_mode; then
+      sbp_bootstrap_error '下载目录 /var/tmp 需要可写且至少有 256 MiB 可用空间。'; exit 1
     fi
-    read -r -p '请输入至少有 256 MiB 可用空间的工作目录（QNAP 请选择 /share 下数据卷）: ' base || exit 1
-    [[ "$base" == /* && -d "$base" && -w "$base" ]] || continue
-    if $qnap && [[ "$base" != /share/* ]]; then continue; fi
-    free=$(sbp_bootstrap_free_kb "$base")
-    if [[ "$free" =~ ^[0-9]+$ ]] && ((free >= 262144)); then break; fi
-  done
+    while true; do
+      read -r -p '请输入至少有 256 MiB 可用空间的工作目录（QNAP 请选择 /share 下数据卷）: ' base || exit 1
+      if $qnap && [[ "$base" != /share/* ]]; then continue; fi
+      sbp_bootstrap_workdir_ok "$base" && break
+    done
+  fi
   work=$(mktemp -d "$base/sbp-download.XXXXXX") || exit 1
   trap 'rc=$?; if ((rc!=0)); then sbp_node_stage "${sbp_node_phase:-preflight}" true; fi; [[ -z "$work" ]] || rm -rf -- "$work"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  sbp_bootstrap_dependencies || exit 1
+  sbp_bootstrap_dependencies || { sbp_bootstrap_error '未安装解包依赖。请检查软件源或手动安装 unzip 和 SHA-256 校验工具，再重新执行。'; exit 1; }
   if [[ -z "$version" ]]; then
-    sbp_bootstrap_fetch "https://github.com/$repo/releases/latest/download/version.txt" "$work/version.txt" || exit 1
+    printf '\n[SBP] 查询最新稳定版\n'
+    sbp_bootstrap_fetch "https://github.com/$repo/releases/latest/download/version.txt" "$work/version.txt" || {
+      sbp_bootstrap_error '无法读取最新稳定版。请检查 GitHub 连通性后重试，或用 --release-version 指定版本。'; exit 1;
+    }
     version=$(tr -d '\r\n' <"$work/version.txt")
     sbp_bootstrap_version "$version" || { sbp_bootstrap_error '发布版本信息无效。'; exit 1; }
   fi
   archive="sbp-$version.zip"
   sbp_node_stage download
   printf '\n[SBP] 下载稳定版 %s\n' "$version"
-  sbp_bootstrap_fetch "https://github.com/$repo/releases/download/v$version/$archive.sha256" "$work/$archive.sha256" || exit 1
-  sbp_bootstrap_fetch "https://github.com/$repo/releases/download/v$version/$archive" "$work/$archive" || exit 1
+  local download_progress=quiet
+  if ! $node_mode && ! $unattended; then download_progress=progress; fi
+  if ! sbp_bootstrap_fetch "https://github.com/$repo/releases/download/v$version/$archive.sha256" "$work/$archive.sha256" ||
+    ! sbp_bootstrap_fetch "https://github.com/$repo/releases/download/v$version/$archive" "$work/$archive" "$download_progress"; then
+    sbp_bootstrap_error "下载 ${archive} 失败。请确认该版本已发布、GitHub 可访问后重新执行。"; exit 1
+  fi
   sbp_node_stage checking
+  printf '\n[SBP] 校验并解压 %s\n' "$archive"
   sbp_bootstrap_verify "$work/$archive" "$work/$archive.sha256" || { sbp_bootstrap_error 'SHA-256 校验失败，未执行安装。'; exit 1; }
   sbp_bootstrap_archive_safe "$work/$archive" "sbp-$version" "$work/entries" || { sbp_bootstrap_error '安装包路径或类型无效。'; exit 1; }
   unpacked=$(LC_ALL=C unzip -l "$work/$archive" | awk 'END {print $1}')
@@ -172,4 +196,4 @@ sbp_bootstrap_main() (
   fi
 )
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then sbp_bootstrap_main "$@"; fi
+if [[ -z ${BASH_SOURCE[0]:-} || ${BASH_SOURCE[0]} == "$0" ]]; then sbp_bootstrap_main "$@"; fi
