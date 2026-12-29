@@ -145,6 +145,16 @@ sbp_bootstrap_main() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   sbp_bootstrap_dependencies || { sbp_bootstrap_error '未安装解包依赖。请检查软件源或手动安装 unzip 和 SHA-256 校验工具，再重新执行。'; exit 1; }
+  if [[ -z "$version" && "$node_mode" == false && "$qnap" == false ]]; then
+    local pending
+    for pending in /var/lib/sbp/fresh-install-v*; do
+      [[ -f "$pending" && ! -L "$pending" ]] || continue
+      [[ -z "$version" ]] || { sbp_bootstrap_error '发现多份首装记录，请先人工检查 /var/lib/sbp。'; exit 1; }
+      version=${pending##*fresh-install-v}
+      sbp_bootstrap_version "$version" || { sbp_bootstrap_error '首装记录版本无效，请先人工检查 /var/lib/sbp。'; exit 1; }
+      printf '\n[SBP] 继续未完成的首装，使用版本 %s\n' "$version"
+    done
+  fi
   if [[ -z "$version" ]]; then
     printf '\n[SBP] 查询最新稳定版\n'
     sbp_bootstrap_fetch "https://github.com/$repo/releases/latest/download/version.txt" "$work/version.txt" || {
@@ -197,3 +207,5 @@ sbp_bootstrap_main() (
 )
 
 if [[ -z ${BASH_SOURCE[0]:-} || ${BASH_SOURCE[0]} == "$0" ]]; then sbp_bootstrap_main "$@"; fi
+
+# SBP bootstrap complete
