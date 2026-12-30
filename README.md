@@ -8,7 +8,7 @@
 sh -c 'set -e; f=$(mktemp); trap "rm -f -- \"\$f\"" 0; curl -fLSs --proto "=https" --proto-redir "=https" --connect-timeout 15 --max-time 90 https://raw.githubusercontent.com/welenwho/sbp-release/main/install.sh -o "$f"; if [ "$(tail -n 1 "$f")" != "# SBP bootstrap complete" ] || ! bash -n "$f"; then echo "SBP bootstrap download is incomplete or invalid" >&2; exit 1; fi; bash "$f" "$@"' sbp-install
 ```
 
-引导默认下载并校验最新稳定版。指定旧版时，在命令末尾追加 `--release-version 2.5.4`（替换为目标版本）。
+引导默认下载并校验最新稳定版。指定旧版时，在命令末尾追加 `--release-version 2.5.5`（替换为目标版本）。
 
 - 全新安装依次选择 Docker（推荐，回车默认）或 Native（宿主机 systemd）、Caddy（推荐，回车默认）或 Nginx，输入面板域名，确认安装。请先解析域名并放行公网 TCP 80/443。Docker 默认装到 /root/docker/sbp，使用域名根路径。Native 默认装到 /opt/sbp，使用 /sb。初始账号为 admin，密码自动生成。
 - 在命令末尾追加 --advanced 可配置路径和节点域名等选项。也可显式传入 --mode、--proxy 和 --domain。跳过交互时追加 --non-interactive --yes。
